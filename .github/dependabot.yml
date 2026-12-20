@@ -1,0 +1,28 @@
+# Monthly, grouped version updates: at most about 3 PRs a month.
+# Each PR runs the full CI (build, smoke test, scan) before you merge it.
+# Major npm upgrades still arrive one PR each, since they can need code changes.
+# Security fixes are separate: enable "Dependabot security updates" in the repo's
+# Settings → Code security, and those PRs open as soon as an advisory is published.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker # base image tags + digests in Dockerfile
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions # pinned action SHAs in workflows
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions:
+        patterns: ["*"]
