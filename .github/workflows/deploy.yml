@@ -216,6 +216,18 @@ jobs:
           grep -vE '^[[:space:]]*(#|$)' <<<"$KNOWN_HOSTS" \
             | awk -v h="$known_name" '{ $1 = h; print }' > ~/.ssh/known_hosts
 
+          ssh_opts=(-i ~/.ssh/deploy_key -p "$SSH_PORT"
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$HOME/.ssh/known_hosts"
+            -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
+
+          # New server? Install Docker, swap and ~/seedite once (idempotent, needs passwordless
+          # sudo, which the default Ubuntu EC2 user has). Skipped when Docker already works.
+          # The deploy below is a separate SSH session, so the new docker group applies to it.
+          if ! ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'docker info >/dev/null 2>&1'; then
+            echo "Docker not usable on the server: running deploy/setup-server.sh"
+            ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s' < deploy/setup-server.sh
+          fi
+
           # Inputs + deploy.sh go over stdin (never on a command line, where `ps` could see them).
           # The braces make bash read the whole script before running any of it.
           payload=$(mktemp)
@@ -229,7 +241,4 @@ jobs:
             printf '\n}\n'
           } > "$payload"
 
-          ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
-            -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 \
-            "$SSH_USER@$SSH_HOST" 'bash -s' < "$payload"
+          ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'bash -s' < "$payload"
