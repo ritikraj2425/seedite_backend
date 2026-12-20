@@ -4,10 +4,9 @@ const cors = require('cors');
 const dotenv = require('dotenv');
 const cookieParser = require('cookie-parser');
 
-// Only load .env file in development, not in production
-if (process.env.NODE_ENV !== 'production') {
-    dotenv.config();
-}
+// Load .env if present. dotenv never overrides variables already set in the environment,
+// so values passed by Docker/PM2 still win. (Production's .env is mounted at /app/.env.)
+dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -163,11 +162,27 @@ const connectDB = require('./config/db');
 
 connectDB()
     .then(() => {
-        app.listen(PORT, () => {
+        const server = app.listen(PORT, () => {
             console.log(`🚀 Server running on port ${PORT}`);
             console.log(`📊 MongoDB: ${mongoose.connection.readyState === 1 ? 'Connected' : 'Disconnected'}`);
             console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
         });
+
+        // Graceful shutdown: on deploy (docker stop) finish in-flight requests such as
+        // payment webhooks before exiting. Forced exit after 15s.
+        let shuttingDown = false;
+        const shutdown = (signal) => {
+            if (shuttingDown) return;
+            shuttingDown = true;
+            console.log(`${signal} received, closing server...`);
+            setTimeout(() => process.exit(1), 15000).unref();
+            server.close(() => {
+                mongoose.connection.close(false).finally(() => process.exit(0));
+            });
+            server.closeIdleConnections?.();
+        };
+        process.on('SIGTERM', () => shutdown('SIGTERM'));
+        process.on('SIGINT', () => shutdown('SIGINT'));
     })
     .catch((err) => {
         console.error('❌ Failed to start server:', err);
