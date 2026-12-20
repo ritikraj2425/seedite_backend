@@ -7,7 +7,7 @@
 # the same musl/libstdc++.
 
 # ---------- Stage 1: production dependencies ----------
-FROM node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0 AS deps
+FROM node:26.15.0-alpine3.24@sha256:5ad993aa6dbdfde1ee44f2e9d3cfba127e9985815965d4269b7ade77b54a8392 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Prod deps only, exactly as locked; no install scripts (none of our deps need them).
@@ -18,7 +18,7 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
 
 # ---------- Stage 2: runtime ----------
 # Plain Alpine + the node binary only: no npm, npx or yarn in the final image.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="seedite-api" \
