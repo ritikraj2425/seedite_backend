@@ -19,8 +19,17 @@ id "$DEPLOY_USER" >/dev/null 2>&1 || { echo "User $DEPLOY_USER does not exist." 
 
 echo "→ Installing Docker (Ubuntu package) and curl"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
-apt-get update -qq
-apt-get install -y -qq docker.io curl >/dev/null
+# Ubuntu's automatic updates can hold the apt lock for several minutes: wait (max 10 min).
+for i in $(seq 60); do
+  pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null || break
+  if (( i == 1 )); then
+    echo "  apt is busy (probably automatic updates); waiting up to 10 min. Holder:"
+    ps -o pid,etime,args -C apt,apt-get,dpkg,unattended-upgr | sed 's/^/    /'
+  fi
+  sleep 10
+done
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker.io curl >/dev/null
 # live-restore keeps containers running while the Docker daemon itself restarts (for example
 # when unattended-upgrades patches it). Log limits are a default for any container.
 # Written only if absent, so an existing daemon config is never overwritten.
