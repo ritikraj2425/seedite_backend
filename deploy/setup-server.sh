@@ -19,6 +19,20 @@ id "$DEPLOY_USER" >/dev/null 2>&1 || { echo "User $DEPLOY_USER does not exist." 
 
 echo "→ Installing Docker (Ubuntu package) and curl"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
+# A hung `apt-get update` can hold the apt lock for months (seen on the production server:
+# 305 days). It only refreshes package lists, so stopping a stale one (older than
+# STALE_APT_SECS, default 30 min) is safe. Installs/upgrades (dpkg) are never touched.
+STALE_APT_SECS="${STALE_APT_SECS:-1800}"
+for pid in $(pgrep -x apt-get || true); do
+  args=$(ps -o args= -p "$pid" || true)
+  age=$(ps -o etimes= -p "$pid" | tr -d ' ' || true)
+  if [[ "$args" == *" update"* && "${age:-0}" -gt "$STALE_APT_SECS" ]]; then
+    echo "  stale 'apt-get update' (pid $pid, running ${age}s) is blocking apt: stopping it"
+    kill "$pid" || true
+    sleep 3
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" || true; fi
+  fi
+done
 # Ubuntu's automatic updates can hold the apt lock for several minutes: wait (max 10 min).
 for i in $(seq 60); do
   pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null || break
