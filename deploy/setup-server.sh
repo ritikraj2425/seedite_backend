@@ -6,11 +6,17 @@
 #   Existing server: scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'
 #
 # It installs Docker, lets the deploy user run it, adds a swap file on small machines,
-# creates ~/seedite and puts a time limit on Ubuntu's daily package-list refresh.
-# It does not touch nginx/TLS or the firewall.
+# creates ~/seedite, puts a time limit on Ubuntu's daily package-list refresh, and (only
+# when nginx is not installed yet) sets up nginx in front of the app. It never changes an
+# existing nginx, and never touches the firewall (use the cloud security group).
+#
+# TLS needs DNS to point at the server first, so it is one manual command afterwards:
+#   sudo certbot --nginx -d api.seedite.in --redirect -m <your email> --agree-tos -n
 set -euo pipefail
 
 DEPLOY_USER="${DEPLOY_USER:-${SUDO_USER:-ubuntu}}"
+DOMAIN="${SEEDITE_DOMAIN:-api.seedite.in}"
+APP_PORT="${APP_PORT:-5000}"   # PORT in the production .env
 
 if [[ $EUID -ne 0 ]]; then
   echo "Run with sudo." >&2
@@ -29,8 +35,16 @@ TimeoutStartSec=30min
 CONF
 systemctl daemon-reload
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "→ Installing Docker (Ubuntu package) and curl"
+pkgs=()
+command -v docker >/dev/null 2>&1 || pkgs+=(docker.io curl)
+fresh_nginx=0
+if ! command -v nginx >/dev/null 2>&1; then
+  fresh_nginx=1
+  pkgs+=(nginx certbot python3-certbot-nginx)
+fi
+
+if (( ${#pkgs[@]} )); then
+  echo "→ Installing: ${pkgs[*]}"
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
   # Stop a running list refresh (systemd ends its child processes too). apt-daily-upgrade,
   # which installs updates, is never stopped: interrupting dpkg can break packages.
@@ -45,7 +59,7 @@ if ! command -v docker >/dev/null 2>&1; then
   done
   # Installing waits for the dpkg lock itself, up to 20 min (a long-unpatched server's
   # first automatic update run can take that long).
-  apt-get -o DPkg::Lock::Timeout=1200 install -y -qq docker.io curl >/dev/null
+  apt-get -o DPkg::Lock::Timeout=1200 install -y -qq "${pkgs[@]}" >/dev/null
 fi
 
 # live-restore keeps containers running while the Docker daemon itself restarts (for example
@@ -63,6 +77,36 @@ if [[ ! -f /etc/docker/daemon.json ]]; then
 JSON
   # Safe to reload here: with live-restore now on, running containers (if any) keep running.
   systemctl reload docker 2>/dev/null || systemctl restart docker
+fi
+
+# nginx on a new server: HTTP reverse proxy to the container (published on 127.0.0.1 by
+# deploy.sh). Certbot adds TLS later and rewrites this file. Only when nginx was just
+# installed: an existing server's nginx config is never touched.
+if (( fresh_nginx )); then
+  echo "→ Configuring nginx for $DOMAIN -> 127.0.0.1:$APP_PORT"
+  cat > "/etc/nginx/sites-available/$DOMAIN" <<'NGINX'
+server {
+    listen 80;
+    listen [::]:80;
+    server_name @DOMAIN@;
+
+    location / {
+        proxy_pass http://127.0.0.1:@PORT@;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+NGINX
+  sed -i "s/@DOMAIN@/$DOMAIN/; s/@PORT@/$APP_PORT/" "/etc/nginx/sites-available/$DOMAIN"
+  ln -sf "/etc/nginx/sites-available/$DOMAIN" "/etc/nginx/sites-enabled/$DOMAIN"
+  rm -f /etc/nginx/sites-enabled/default
+  nginx -t
+  systemctl enable --now nginx >/dev/null
+  systemctl reload nginx
 fi
 
 echo "→ Allowing $DEPLOY_USER to run docker"
