@@ -33,18 +33,21 @@ for pid in $(pgrep -x apt-get || true); do
     if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" || true; fi
   fi
 done
-# Ubuntu's automatic updates can hold the apt lock for a few minutes: wait (max 5 min).
+# Ubuntu's automatic updates hold the apt lock while they run. On a server that has not been
+# patched for months that first run can take 10-20 minutes: wait (max 20 min), saying so.
 # `unattended-upgrade-shutdown` is a daemon that always runs and holds no lock, so match
 # only real apt/dpkg work and the unattended-upgrade run itself.
 apt_busy() {
   pgrep -x 'apt|apt-get|dpkg' >/dev/null ||
     pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)' >/dev/null
 }
-for i in $(seq 30); do
+for i in $(seq 120); do
   apt_busy || break
   if (( i == 1 )); then
-    echo "  apt is busy (probably automatic updates); waiting up to 5 min. Holder:"
+    echo "  apt is busy (probably automatic updates); waiting up to 20 min. Holder:"
     pgrep -af 'apt|dpkg|unattended-upgrade' | grep -v shutdown | sed 's/^/   /' || true
+  elif (( i % 12 == 0 )); then
+    echo "  still waiting for apt ($((i / 6)) min so far)..."
   fi
   sleep 10
 done
