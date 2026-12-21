@@ -2,7 +2,8 @@
 # Runs ON the server as the deploy user (sent and invoked over SSH by .github/workflows/deploy.yml).
 #
 # Swaps the `seedite-api` container to $IMAGE, checks /api/health, and rolls back to the
-# previous container + .env (or, on the very first run, to the old PM2 app) if the check fails.
+# previous container + .env if the check fails. The server must already be set up with
+# deploy/setup-server.sh (Docker, swap, ~/seedite); a deploy never installs anything.
 #
 # Inputs (environment):
 #   IMAGE       required  ghcr.io/<owner>/<repo>:<40-char commit sha>
@@ -16,7 +17,7 @@
 # Server layout (created on first run):
 #   ~/seedite/.env         production env, mode 600, mounted read-only at /app/.env
 #   ~/seedite/.env.prev    env of the previous deploy, restored on rollback
-#   ~/seedite/uploads      persistent /app/uploads (legacy local video uploads)
+#   ~/seedite/uploads      persistent /app/uploads (local video uploads)
 #   ~/seedite/tmp          disk-backed /tmp (multer stages uploads of up to 1 GB here)
 #   ~/seedite/deploys.log  one line per deploy attempt
 set -euo pipefail
@@ -27,16 +28,20 @@ set -euo pipefail
 
 readonly NAME="seedite-api"
 readonly BASE="$HOME/seedite"
-readonly LEGACY_DIR="$HOME/backend/seedite_backend"   # old git-pull + PM2 deploy
-readonly LEGACY_PM2="Backendapi"
 readonly MIN_FREE_MB=1500
 
 log() { printf '→ %s\n' "$*"; }
 err() { printf 'ERROR: %s\n' "$*" >&2; }
 record() { printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$IMAGE" >> "$BASE/deploys.log"; }
 
+# A brand-new server runs setup-server.sh as EC2 user data on first boot: let that finish.
+if command -v cloud-init >/dev/null 2>&1 && [[ "$(cloud-init status 2>/dev/null || true)" != *'status: done'* ]]; then
+  log "Waiting (up to 10 min) for first-boot setup to finish"
+  timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
+fi
+
 if ! docker info >/dev/null 2>&1; then
-  err "docker is not usable by $(whoami). Run deploy/setup-server.sh once, then start a new SSH session."
+  err "docker is not usable by $(whoami): this server is not set up. See 'New server' in deploy/README.md."
   exit 1
 fi
 
@@ -81,7 +86,7 @@ if [[ -z "${BIND_ADDR:-}" ]]; then
     BIND_ADDR="127.0.0.1"
   else
     BIND_ADDR="0.0.0.0"
-    echo "WARN: no nginx/caddy found; publishing on 0.0.0.0:$PORT (same exposure as the old PM2 app)."
+    echo "WARN: no nginx/caddy found; publishing on 0.0.0.0:$PORT."
   fi
 fi
 case "$BIND_ADDR" in
@@ -89,13 +94,6 @@ case "$BIND_ADDR" in
   *) HEALTH_HOST="$BIND_ADDR" ;;
 esac
 
-# ---------- first run: carry over legacy local uploads ----------
-if [[ -d "$LEGACY_DIR/uploads" && ! -e "$BASE/uploads/.migrated" ]]; then
-  # Hard links (same disk): no extra space and instant, even for large video folders.
-  log "Linking legacy uploads from $LEGACY_DIR/uploads (no overwrite)"
-  cp -anl "$LEGACY_DIR/uploads/." "$BASE/uploads/"
-  touch "$BASE/uploads/.migrated"
-fi
 # Remove abandoned temp upload files (older than 2h).
 find "$BASE/tmp" -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
@@ -136,19 +134,6 @@ wait_healthy() { # $1 port. Healthy = API answers AND MongoDB is connected.
   return 1
 }
 
-load_pm2() {
-  command -v pm2 >/dev/null 2>&1 && return 0
-  # shellcheck disable=SC1091
-  [[ -s "$HOME/.nvm/nvm.sh" ]] && source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
-  command -v pm2 >/dev/null 2>&1
-}
-
-legacy_pm2_present() {
-  local list
-  list=$(pm2 jlist 2>/dev/null || true)
-  grep -q "\"name\":\"$LEGACY_PM2\"" <<<"$list"
-}
-
 # ---------- pull ----------
 if [[ -n "${GHCR_TOKEN:-}" ]]; then
   printf '%s' "$GHCR_TOKEN" \
@@ -160,20 +145,11 @@ docker --config "$DOCKER_AUTH_DIR" pull -q "$IMAGE" >/dev/null
 # ---------- swap ----------
 PREV_IMAGE=$(docker inspect --format='{{.Config.Image}}' "$NAME" 2>/dev/null || true)
 
-PM2_WAS_RUNNING=0
-if [[ -z "$PREV_IMAGE" ]] && load_pm2 && legacy_pm2_present; then
-  PM2_WAS_RUNNING=1
-fi
-
 if [[ -n "$PREV_IMAGE" ]]; then
   log "Stopping current container ($PREV_IMAGE)"
   docker stop -t 20 "$NAME" >/dev/null 2>&1 || true
 fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-if (( PM2_WAS_RUNNING )); then
-  log "First Docker deploy: stopping PM2 app '$LEGACY_PM2'"
-  pm2 stop "$LEGACY_PM2" >/dev/null
-fi
 
 log "Starting $IMAGE on $BIND_ADDR:$PORT"
 # A failed `docker run` (for example the port is still taken) takes the rollback path too.
@@ -191,18 +167,9 @@ if ! run_container "$IMAGE" "$BASE/.env" || ! wait_healthy "$PORT"; then
       err "CRITICAL: rollback is unhealthy too. Check 'docker logs $NAME'."
     fi
     [[ "$PREV_IMAGE" != "$IMAGE" ]] && docker rmi "$IMAGE" >/dev/null 2>&1 || true
-  elif (( PM2_WAS_RUNNING )); then
-    log "Restoring PM2 app '$LEGACY_PM2'" >&2
-    pm2 start "$LEGACY_PM2" >/dev/null && echo "✓ PM2 app restored." >&2
   fi
   record "FAILED"
   exit 1
-fi
-
-if (( PM2_WAS_RUNNING )); then
-  # Docker now owns the app; remove it from PM2 so a reboot can't start both.
-  pm2 delete "$LEGACY_PM2" >/dev/null && pm2 save >/dev/null || true
-  log "Removed '$LEGACY_PM2' from PM2 (old code stays in $LEGACY_DIR; delete it once you're happy)."
 fi
 
 # ---------- cleanup: keep the new image and the previous one (for rollback) ----------

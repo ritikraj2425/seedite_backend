@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# One-time setup of an Ubuntu server for the Docker deploy (safe to re-run).
-# Use it on the current server before the first Docker deploy, and on any new server
-# (for example after moving AWS accounts) before pointing SERVER_HOST at it.
+# One-time setup of an Ubuntu server for the Docker deploy. Safe to re-run: it never
+# reinstalls or restarts Docker once it is there. Deploys never run it.
 #
-#   scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'
+#   New EC2 server: paste this whole file as "User data" when launching (runs as root on first boot).
+#   Existing server: scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'
 #
-# It installs Docker, lets the deploy user run it, adds a swap file on small machines and
-# creates ~/seedite. It does not touch nginx/TLS, the firewall or the running PM2 app.
+# It installs Docker, lets the deploy user run it, adds a swap file on small machines,
+# creates ~/seedite and puts a time limit on Ubuntu's daily package-list refresh.
+# It does not touch nginx/TLS or the firewall.
 set -euo pipefail
 
 DEPLOY_USER="${DEPLOY_USER:-${SUDO_USER:-ubuntu}}"
@@ -17,42 +18,36 @@ if [[ $EUID -ne 0 ]]; then
 fi
 id "$DEPLOY_USER" >/dev/null 2>&1 || { echo "User $DEPLOY_USER does not exist." >&2; exit 1; }
 
-echo "→ Installing Docker (Ubuntu package) and curl"
-export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
-# A hung `apt-get update` can hold the apt lock for months (seen on the production server:
-# 305 days). It only refreshes package lists, so stopping a stale one (older than
-# STALE_APT_SECS, default 30 min) is safe. Installs/upgrades (dpkg) are never touched.
-STALE_APT_SECS="${STALE_APT_SECS:-1800}"
-for pid in $(pgrep -x apt-get || true); do
-  args=$(ps -o args= -p "$pid" || true)
-  age=$(ps -o etimes= -p "$pid" | tr -d ' ' || true)
-  if [[ "$args" == *" update"* && "${age:-0}" -gt "$STALE_APT_SECS" ]]; then
-    echo "  stale 'apt-get update' (pid $pid, running ${age}s) is blocking apt: stopping it"
-    kill "$pid" || true
-    sleep 3
-    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" || true; fi
-  fi
-done
-# Ubuntu's automatic updates hold the apt lock while they run. On a server that has not been
-# patched for months that first run can take 10-20 minutes: wait (max 20 min), saying so.
-# `unattended-upgrade-shutdown` is a daemon that always runs and holds no lock, so match
-# only real apt/dpkg work and the unattended-upgrade run itself.
-apt_busy() {
-  pgrep -x 'apt|apt-get|dpkg' >/dev/null ||
-    pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)' >/dev/null
-}
-for i in $(seq 120); do
-  apt_busy || break
-  if (( i == 1 )); then
-    echo "  apt is busy (probably automatic updates); waiting up to 20 min. Holder:"
-    pgrep -af 'apt|dpkg|unattended-upgrade' | grep -v shutdown | sed 's/^/   /' || true
-  elif (( i % 12 == 0 )); then
-    echo "  still waiting for apt ($((i / 6)) min so far)..."
-  fi
-  sleep 10
-done
-apt-get -o DPkg::Lock::Timeout=120 update -qq
-apt-get -o DPkg::Lock::Timeout=120 install -y -qq docker.io curl >/dev/null
+# Ubuntu's apt-daily.service only refreshes package lists. It has no time limit, so a hung
+# download can hold the apt lock for months (Ubuntu bug LP #2003851; once 305 days on our
+# server). Give it 30 min: a hang then ends by itself and updates carry on the next day.
+echo "→ Limiting Ubuntu's daily package-list refresh to 30 min"
+install -d /etc/systemd/system/apt-daily.service.d
+cat > /etc/systemd/system/apt-daily.service.d/timeout.conf <<'CONF'
+[Service]
+TimeoutStartSec=30min
+CONF
+systemctl daemon-reload
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "→ Installing Docker (Ubuntu package) and curl"
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
+  # Stop a running list refresh (systemd ends its child processes too). apt-daily-upgrade,
+  # which installs updates, is never stopped: interrupting dpkg can break packages.
+  systemctl stop apt-daily.service 2>/dev/null || true
+  # `apt-get update` does not wait for the lists lock (DPkg::Lock::Timeout doesn't cover it):
+  # retry for up to 10 min while automatic updates finish.
+  for i in $(seq 60); do
+    if out=$(apt-get update -qq 2>&1); then break; fi
+    if (( i == 60 )); then printf '%s\n' "$out" >&2; exit 1; fi
+    if (( i == 1 )); then echo "  apt is busy (probably automatic updates); retrying for up to 10 min"; fi
+    sleep 10
+  done
+  # Installing waits for the dpkg lock itself, up to 20 min (a long-unpatched server's
+  # first automatic update run can take that long).
+  apt-get -o DPkg::Lock::Timeout=1200 install -y -qq docker.io curl >/dev/null
+fi
+
 # live-restore keeps containers running while the Docker daemon itself restarts (for example
 # when unattended-upgrades patches it). Log limits are a default for any container.
 # Written only if absent, so an existing daemon config is never overwritten.
@@ -89,5 +84,5 @@ fi
 home_dir=$(getent passwd "$DEPLOY_USER" | cut -d: -f6)
 install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$home_dir/seedite"
 
-echo "✓ Done. $DEPLOY_USER must log out and back in (new SSH session) for the docker group to apply."
+echo "✓ Done. $DEPLOY_USER needs a new SSH session for the docker group to apply."
 docker --version
