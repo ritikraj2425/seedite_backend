@@ -33,17 +33,23 @@ for pid in $(pgrep -x apt-get || true); do
     if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" || true; fi
   fi
 done
-# Ubuntu's automatic updates can hold the apt lock for several minutes: wait (max 10 min).
-for i in $(seq 60); do
-  pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null || break
+# Ubuntu's automatic updates can hold the apt lock for a few minutes: wait (max 5 min).
+# `unattended-upgrade-shutdown` is a daemon that always runs and holds no lock, so match
+# only real apt/dpkg work and the unattended-upgrade run itself.
+apt_busy() {
+  pgrep -x 'apt|apt-get|dpkg' >/dev/null ||
+    pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)' >/dev/null
+}
+for i in $(seq 30); do
+  apt_busy || break
   if (( i == 1 )); then
-    echo "  apt is busy (probably automatic updates); waiting up to 10 min. Holder:"
-    ps -o pid,etime,args -C apt,apt-get,dpkg,unattended-upgr | sed 's/^/    /'
+    echo "  apt is busy (probably automatic updates); waiting up to 5 min. Holder:"
+    pgrep -af 'apt|dpkg|unattended-upgrade' | grep -v shutdown | sed 's/^/   /' || true
   fi
   sleep 10
 done
-apt-get -o DPkg::Lock::Timeout=600 update -qq
-apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker.io curl >/dev/null
+apt-get -o DPkg::Lock::Timeout=120 update -qq
+apt-get -o DPkg::Lock::Timeout=120 install -y -qq docker.io curl >/dev/null
 # live-restore keeps containers running while the Docker daemon itself restarts (for example
 # when unattended-upgrades patches it). Log limits are a default for any container.
 # Written only if absent, so an existing daemon config is never overwritten.
