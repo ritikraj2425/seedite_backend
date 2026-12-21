@@ -44,16 +44,22 @@ A deploy never installs anything on the server; `deploy/setup-server.sh` does th
 
 1. Launch Ubuntu 24.04 and paste the whole of `deploy/setup-server.sh` as **User data**
    (EC2 → Launch instance → Advanced details). It runs on first boot and installs Docker,
-   adds swap and creates `~/seedite`; progress is in `/var/log/cloud-init-output.log`.
+   nginx and certbot, adds swap and creates `~/seedite`; progress is in
+   `/var/log/cloud-init-output.log`. nginx is set up only if it isn't installed yet, so
+   re-running the script on an existing server never changes its nginx config.
    On a server that is already running, run it by hand instead:
    `scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'`.
 2. Add the deploy key's public half to the deploy user's `~/.ssh/authorized_keys`.
 3. Update `SERVER_HOST`, `SERVER_KNOWN_HOSTS` and `SERVER_SSH_KEY`, then run the workflow on
    `main` (Actions → CI / Deploy → Run workflow). If first-boot setup is still running, the
    deploy waits for it.
-4. Reverse proxy + TLS (nginx + Certbot) to `http://127.0.0.1:<PORT>`. Certbot needs DNS to
-   point at the server first.
-5. Test the server directly, then switch DNS.
+4. Allow the server's IP in the database's network access list (for example MongoDB Atlas),
+   or the deploy's health check fails (`db` not connected) and rolls back.
+5. Test the server directly, before DNS points at it:
+   `curl -H 'Host: api.seedite.in' http://<server ip>/api/health`
+6. Point the DNS A record at the server, wait until it resolves, then add TLS once:
+   `sudo certbot --nginx -d api.seedite.in --redirect -m <your email> --agree-tos -n`
+   Renewal is automatic (systemd `certbot.timer`).
 
 ## Day to day
 
