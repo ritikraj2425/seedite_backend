@@ -91,8 +91,9 @@ esac
 
 # ---------- first run: carry over legacy local uploads ----------
 if [[ -d "$LEGACY_DIR/uploads" && ! -e "$BASE/uploads/.migrated" ]]; then
-  log "Copying legacy uploads from $LEGACY_DIR/uploads (no overwrite)"
-  cp -an "$LEGACY_DIR/uploads/." "$BASE/uploads/"
+  # Hard links (same disk): no extra space and instant, even for large video folders.
+  log "Linking legacy uploads from $LEGACY_DIR/uploads (no overwrite)"
+  cp -anl "$LEGACY_DIR/uploads/." "$BASE/uploads/"
   touch "$BASE/uploads/.migrated"
 fi
 # Remove abandoned temp upload files (older than 2h).
@@ -175,18 +176,16 @@ if (( PM2_WAS_RUNNING )); then
 fi
 
 log "Starting $IMAGE on $BIND_ADDR:$PORT"
-run_container "$IMAGE" "$BASE/.env"
-
-if ! wait_healthy "$PORT"; then
-  err "new container failed /api/health. Last logs:"
+# A failed `docker run` (for example the port is still taken) takes the rollback path too.
+if ! run_container "$IMAGE" "$BASE/.env" || ! wait_healthy "$PORT"; then
+  err "new container did not start or failed /api/health. Last logs:"
   docker logs --tail 60 "$NAME" >&2 || true
   docker rm -f "$NAME" >/dev/null 2>&1 || true
 
   if [[ -n "$PREV_IMAGE" ]]; then
     log "Rolling back to $PREV_IMAGE" >&2
     [[ -f "$BASE/.env.prev" ]] && cp -p "$BASE/.env.prev" "$BASE/.env"
-    run_container "$PREV_IMAGE" "$BASE/.env"
-    if wait_healthy "$(env_port "$BASE/.env")"; then
+    if run_container "$PREV_IMAGE" "$BASE/.env" && wait_healthy "$(env_port "$BASE/.env")"; then
       echo "✓ Rollback healthy; the previous version is serving." >&2
     else
       err "CRITICAL: rollback is unhealthy too. Check 'docker logs $NAME'."
