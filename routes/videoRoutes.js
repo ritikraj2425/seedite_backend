@@ -6,6 +6,12 @@ const router = express.Router();
 const { protect } = require('../middleware/authMiddleware');
 const Course = require('../models/Course');
 
+// Legacy local videos live only in uploads/videos. Accept a plain file name (as created by the
+// upload route below) and nothing else, so `..`, slashes or encoded slashes can't reach other files.
+const VIDEO_DIR = path.join(__dirname, '../uploads/videos');
+const SAFE_VIDEO_NAME = /^[A-Za-z0-9_-]+\.(mp4|avi|mov|wmv|flv|mkv)$/i;
+const resolveVideoPath = (name) => (SAFE_VIDEO_NAME.test(name) ? path.join(VIDEO_DIR, name) : null);
+
 // Admin middleware
 const adminProtect = (req, res, next) => {
     if (req.user && req.user.role === 'admin') {
@@ -80,9 +86,9 @@ router.get('/:videoId/stream', async (req, res, next) => {
     next();
 }, protect, async (req, res) => {
     try {
-        const videoPath = path.join(__dirname, '../uploads/videos', req.params.videoId);
+        const videoPath = resolveVideoPath(req.params.videoId);
 
-        if (!fs.existsSync(videoPath)) {
+        if (!videoPath || !fs.existsSync(videoPath)) {
             return res.status(404).json({ message: 'Video not found' });
         }
 
@@ -129,9 +135,9 @@ router.get('/:videoId/stream', async (req, res, next) => {
 // @access  Admin
 router.delete('/:videoId', protect, adminProtect, (req, res) => {
     try {
-        const videoPath = path.join(__dirname, '../uploads/videos', req.params.videoId);
+        const videoPath = resolveVideoPath(req.params.videoId);
 
-        if (fs.existsSync(videoPath)) {
+        if (videoPath && fs.existsSync(videoPath)) {
             fs.unlinkSync(videoPath);
             res.json({ message: 'Video deleted successfully' });
         } else {
