@@ -195,7 +195,7 @@ jobs:
           echo "ENV_B64=$env_b64" >> "$GITHUB_ENV"
 
       - name: Deploy over SSH
-        timeout-minutes: 15
+        timeout-minutes: 35
         env:
           IMAGE: ${{ steps.img.outputs.image }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
