@@ -2,10 +2,12 @@ name: CI / Deploy
 
 # Every PR and push: build the image once, test that exact image, scan it.
 # Push to main: publish that same image to GHCR, then deploy it to the server.
-# Manual run with `image_tag`: redeploy an image that already exists (rollback), no build.
+# Manual run on main with `image_tag`: redeploy an image that already exists (rollback), no build.
+# Deploys never set up the server: that is deploy/setup-server.sh, run once per server.
 #
 # Third-party actions and images are pinned to full commit SHAs / digests (Dependabot bumps them).
-# Required secrets: SERVER_HOST, SERVER_SSH_KEY, SERVER_KNOWN_HOSTS, PROD_ENV_FILE.
+# Required secrets (repository or `production` environment): SERVER_HOST, SERVER_SSH_KEY,
+# SERVER_KNOWN_HOSTS, PROD_ENV_FILE.
 # Optional variables: SERVER_USER (default ubuntu), SERVER_PORT (default 22), BIND_ADDR (default: auto), MEM_LIMIT (e.g. 768m).
 # Setup and runbook: deploy/README.md.
 on:
@@ -15,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Rollback: full commit SHA of an image already in GHCR. Leave empty to build and deploy the selected branch (main only)."
+        description: "Rollback: full commit SHA of an image already in GHCR. Leave empty to build and deploy main. Run from main."
         required: false
         default: ""
 
@@ -125,14 +127,16 @@ jobs:
   deploy:
     name: Deploy to production
     needs: build
-    # Pushes to main; manual runs from main; rollbacks (image_tag) from any branch.
+    # Only from main (pushes, manual runs and rollbacks): deploy.sh is taken from the branch that
+    # runs the workflow, so another branch must never reach production.
     if: >-
       always() &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || inputs.image_tag != '')))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: production
     concurrency:
       group: seedite-prod
       cancel-in-progress: false
@@ -195,7 +199,7 @@ jobs:
           echo "ENV_B64=$env_b64" >> "$GITHUB_ENV"
 
       - name: Deploy over SSH
-        timeout-minutes: 35
+        timeout-minutes: 15
         env:
           IMAGE: ${{ steps.img.outputs.image }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -210,26 +214,19 @@ jobs:
           install -d -m 700 ~/.ssh
           ( umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key )
           # Pin the server's host keys (all types) under the exact name we connect to, so a
-          # spoofed server is refused before anything is sent.
+          # spoofed server is refused before anything is sent. Accepts `ssh-keyscan` lines
+          # (host type key) and EC2 system-log lines (type key comment).
           known_name="$SSH_HOST"
           [[ "$SSH_PORT" == 22 ]] || known_name="[$SSH_HOST]:$SSH_PORT"
           grep -vE '^[[:space:]]*(#|$)' <<<"$KNOWN_HOSTS" \
-            | awk -v h="$known_name" '{ $1 = h; print }' > ~/.ssh/known_hosts
+            | awk -v h="$known_name" '$1 ~ /^(ssh|ecdsa|sk)-/ { print h, $1, $2; next } { $1 = h; print }' \
+            > ~/.ssh/known_hosts
 
           ssh_opts=(-i ~/.ssh/deploy_key -p "$SSH_PORT"
             -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$HOME/.ssh/known_hosts"
             -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30)
 
-          # New server? Install Docker, swap and ~/seedite once (idempotent, needs passwordless
-          # sudo, which the default Ubuntu EC2 user has). Skipped when Docker already works.
-          # The deploy below is a separate SSH session, so the new docker group applies to it.
           ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" true # fails here, clearly, on key/host-key problems
-          if ! ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'docker info >/dev/null 2>&1'; then
-            echo "Docker not usable on the server: running deploy/setup-server.sh"
-            # Braces: bash parses the whole script before apt/dpkg can read stdin.
-            { echo '{'; cat deploy/setup-server.sh; printf '\n}\n'; } \
-              | ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s'
-          fi
 
           # Inputs + deploy.sh go over stdin (never on a command line, where `ps` could see them).
           # The braces make bash read the whole script before running any of it.
