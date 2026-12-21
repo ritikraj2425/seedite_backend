@@ -29,14 +29,14 @@ ENV NODE_ENV=production \
     PORT=5000
 
 # - apk upgrade: pick up Alpine security fixes released after the base digest was pinned.
-# - libstdc++/libgcc: the node binary's only shared-library deps.
+# - libstdc++/libgcc/libatomic: shared libs the node binary links against (libatomic from Node 26).
 # - tini: PID 1 that forwards SIGTERM to node and reaps zombies.
 # - fixed unprivileged default user. deploy/deploy.sh runs the container as the host's
 #   deploy user instead, so it can read the mounted .env and write the uploads dir.
 # Alpine drops old package revisions, so exact apk version pins would break rebuilds.
 # hadolint ignore=DL3018
 RUN apk upgrade --no-cache \
- && apk add --no-cache libstdc++ libgcc tini \
+ && apk add --no-cache libstdc++ libgcc libatomic tini \
  && addgroup -S -g 10001 app \
  && adduser -S -D -H -u 10001 -G app -s /sbin/nologin app
 

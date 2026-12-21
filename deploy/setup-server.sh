@@ -18,7 +18,7 @@ fi
 id "$DEPLOY_USER" >/dev/null 2>&1 || { echo "User $DEPLOY_USER does not exist." >&2; exit 1; }
 
 echo "→ Installing Docker (Ubuntu package) and curl"
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1  # no prompts, no service restarts
 apt-get update -qq
 apt-get install -y -qq docker.io curl >/dev/null
 # live-restore keeps containers running while the Docker daemon itself restarts (for example

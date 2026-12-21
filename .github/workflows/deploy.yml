@@ -6,7 +6,7 @@ name: CI / Deploy
 #
 # Third-party actions and images are pinned to full commit SHAs / digests (Dependabot bumps them).
 # Required secrets: SERVER_HOST, SERVER_SSH_KEY, SERVER_KNOWN_HOSTS, PROD_ENV_FILE.
-# Optional variables: SERVER_USER (default ubuntu), BIND_ADDR (default: auto), MEM_LIMIT (e.g. 768m).
+# Optional variables: SERVER_USER (default ubuntu), SERVER_PORT (default 22), BIND_ADDR (default: auto), MEM_LIMIT (e.g. 768m).
 # Setup and runbook: deploy/README.md.
 on:
   pull_request:
@@ -223,9 +223,12 @@ jobs:
           # New server? Install Docker, swap and ~/seedite once (idempotent, needs passwordless
           # sudo, which the default Ubuntu EC2 user has). Skipped when Docker already works.
           # The deploy below is a separate SSH session, so the new docker group applies to it.
+          ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" true # fails here, clearly, on key/host-key problems
           if ! ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'docker info >/dev/null 2>&1'; then
             echo "Docker not usable on the server: running deploy/setup-server.sh"
-            ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s' < deploy/setup-server.sh
+            # Braces: bash parses the whole script before apt/dpkg can read stdin.
+            { echo '{'; cat deploy/setup-server.sh; printf '\n}\n'; } \
+              | ssh "${ssh_opts[@]}" "$SSH_USER@$SSH_HOST" 'sudo -n bash -s'
           fi
 
           # Inputs + deploy.sh go over stdin (never on a command line, where `ps` could see them).

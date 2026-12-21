@@ -35,15 +35,19 @@ ssh-keyscan <SERVER_HOST> 2>/dev/null
 ## New server (first time, or after moving cloud accounts)
 
 1. Ubuntu 22.04+ with SSH access for the deploy user.
-2. `scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'`
-   (installs Docker, adds swap, creates `~/seedite`). Open a new SSH session afterwards.
+2. Nothing to install by hand: when Docker isn't usable on the server, the deploy runs
+   `deploy/setup-server.sh` with passwordless sudo first (installs Docker, adds swap, creates
+   `~/seedite`; never touches nginx, TLS or PM2). To do it by hand instead:
+   `scp deploy/setup-server.sh ubuntu@<host>:~ && ssh ubuntu@<host> 'sudo bash ~/setup-server.sh'`.
 3. Reverse proxy + TLS (nginx or caddy) to `127.0.0.1:<PORT>`.
 4. Update `SERVER_HOST` and `SERVER_KNOWN_HOSTS`, then run the workflow on `main`
    (Actions → CI / Deploy → Run workflow).
 5. Test the server directly, then switch DNS.
 
 The first deploy on the old PM2 server stops the PM2 app `Backendapi`, starts the container,
-and puts PM2 back automatically if the container is unhealthy.
+and puts PM2 back automatically if the container can't start or is unhealthy. Existing
+`uploads/` are hard-linked into `~/seedite/uploads` (no extra disk). TLS stays with nginx +
+Certbot exactly as before; nginx should proxy to `http://127.0.0.1:5000`.
 
 ## Day to day
 

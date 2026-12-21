@@ -16,6 +16,10 @@ updates:
   - package-ecosystem: docker # base image tags + digests in Dockerfile
     directory: /
     schedule: { interval: monthly }
+    ignore:
+      # Node major upgrades are done by hand (Dockerfile + .nvmrc together, then test).
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
     groups:
       base-images:
         patterns: ["*"]
