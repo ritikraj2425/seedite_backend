@@ -11,7 +11,7 @@ const generateSessionId = () => {
 };
 
 const generateToken = (id, sessionId) => {
-    return jwt.sign({ id, sessionId }, process.env.JWT_SECRET || 'secret123', {
+    return jwt.sign({ id, sessionId }, process.env.JWT_SECRET, {
         expiresIn: '30d',
     });
 };

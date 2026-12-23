@@ -8,6 +8,12 @@ const cookieParser = require('cookie-parser');
 // so values passed by Docker/PM2 still win. (Production's .env is mounted at /app/.env.)
 dotenv.config();
 
+// Login tokens are signed with this; there is deliberately no default.
+if (!process.env.JWT_SECRET) {
+    console.error('❌ JWT_SECRET is not set');
+    process.exit(1);
+}
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -92,7 +98,6 @@ const courseRoutes = require('./routes/courseRoutes');
 const userRoutes = require('./routes/userRoutes');
 const mockTestRoutes = require('./routes/mockTestRoutes');
 const adminRoutes = require('./routes/adminRoutes');
-const videoRoutes = require('./routes/videoRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
 const couponRoutes = require('./routes/couponRoutes');
 const chatbotRoutes = require('./routes/chatbotRoutes');
@@ -103,7 +108,6 @@ app.use('/api/courses', courseRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/mock-tests', mockTestRoutes);
 app.use('/api/admin', adminRoutes);
-app.use('/api/videos', videoRoutes);
 app.use('/api/payment', paymentRoutes);
 app.use('/api/coupons', couponRoutes);
 app.use('/api/chat', chatbotRoutes);
@@ -125,11 +129,6 @@ app.use('/api/health', (req, res) => {
         db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'
     });
 });
-
-// Serve uploaded videos (for local/dev only - in prod use S3/CDN)
-if (process.env.NODE_ENV !== 'production') {
-    app.use('/uploads', express.static('uploads'));
-}
 
 // Root route
 app.get('/', (req, res) => {
