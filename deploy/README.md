@@ -71,6 +71,12 @@ A deploy never installs anything on the server; `deploy/setup-server.sh` does th
 - **History:** `cat ~/seedite/deploys.log`
 - **Restart:** `docker restart seedite-api`
 
+## Upload size limit
+
+nginx accepts request bodies up to 25 MB (`/etc/nginx/conf.d/upload-size.conf`, written by
+`setup-server.sh` on a new server). Deploys don't touch nginx: to change the limit on a running
+server, edit that file, then `sudo nginx -t && sudo systemctl reload nginx`.
+
 ## On the server
 
 ```
