@@ -1,5 +1,6 @@
 // Bunny.net Stream API Utility
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 
 const BUNNY_API_KEY = process.env.BUNNY_API_KEY;
@@ -94,6 +95,23 @@ const createVideo = async (title) => {
     } catch (error) {
         throw error;
     }
+};
+
+/**
+ * Presigned credentials for a browser's resumable (TUS) upload of one video.
+ * https://bunny.net/docs/stream/tus-resumable-uploads
+ * @param {string|number} libraryId
+ * @param {string} videoId
+ */
+const signUpload = (libraryId, videoId) => {
+    // Long enough for a large file on a slow connection.
+    const expirationTime = Math.floor(Date.now() / 1000) + 12 * 60 * 60;
+    const signature = crypto
+        .createHash('sha256')
+        .update(`${libraryId}${BUNNY_API_KEY}${expirationTime}${videoId}`)
+        .digest('hex');
+
+    return { uploadUrl: 'https://video.bunnycdn.com/tusupload', signature, expirationTime };
 };
 
 /**
@@ -254,6 +272,7 @@ const listVideos = async (page = 1, itemsPerPage = 100) => {
 
 module.exports = {
     createVideo,
+    signUpload,
     uploadVideoContent,
     getVideoInfo,
     deleteVideo,

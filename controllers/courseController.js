@@ -1,5 +1,4 @@
 const Course = require('../models/Course');
-const User = require('../models/User');
 const CollegeMember = require('../models/CollegeMember');
 const College = require('../models/College');
 const { getBunnyStreamUrl } = require('../config/bunny');
@@ -9,7 +8,8 @@ const { getBunnyStreamUrl } = require('../config/bunny');
 // @access  Public
 const getAllCourses = async (req, res) => {
     try {
-        const courses = await Course.find({}).select('-lectures -mockTests'); // Exclude content
+        // Public list: no course content, and no group invite link (that is for enrolled students)
+        const courses = await Course.find({}).select('-lectures -mockTests -communityLink');
         res.json(courses);
     } catch (error) {
         res.status(500).json({ message: 'Server Error' });
@@ -137,33 +137,6 @@ const getCourseById = async (req, res) => {
     }
 };
 
-// @desc    Enroll in a course
-// @route   POST /api/courses/:id/enroll
-// @access  Private
-const enrollCourse = async (req, res) => {
-    try {
-        const course = await Course.findById(req.params.id);
-
-        if (!course) {
-            return res.status(404).json({ message: 'Course not found' });
-        }
-
-        const user = await User.findById(req.user._id);
-
-        if (user.enrolledCourses.includes(course._id)) {
-            return res.status(400).json({ message: 'Already enrolled' });
-        }
-
-        // Simulate payment here
-        user.enrolledCourses.push(course._id);
-        await user.save();
-
-        res.json({ message: 'Enrolled successfully', courseId: course._id });
-    } catch (error) {
-        res.status(500).json({ message: 'Server Error' });
-    }
-};
-
 // @desc    Create a course (Admin)
 // @route   POST /api/courses
 // @access  Private/Admin
@@ -180,4 +153,4 @@ const createCourse = async (req, res) => {
     }
 };
 
-module.exports = { getAllCourses, getCourseById, enrollCourse, createCourse };
+module.exports = { getAllCourses, getCourseById, createCourse };

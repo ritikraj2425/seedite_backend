@@ -6,6 +6,8 @@ const { uploadToBunny } = require('../utils/bunny');
 const { protect, admin } = require('../middleware/authMiddleware');
 
 const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const util = require('util');
 const unlinkFile = util.promisify(fs.unlink);
 
@@ -15,7 +17,9 @@ const storage = multer.diskStorage({
         cb(null, '/tmp'); // Use /tmp for ephemeral storage
     },
     filename: function (req, file, cb) {
-        cb(null, Date.now() + '-' + file.originalname);
+        // Keep only a plain extension; the rest of the client's filename is untrusted.
+        const ext = path.extname(file.originalname);
+        cb(null, `${Date.now()}-${crypto.randomUUID()}${/^\.[A-Za-z0-9]{1,8}$/.test(ext) ? ext : ''}`);
     }
 });
 
@@ -102,14 +106,14 @@ router.post('/bunny/create-upload', protect, admin, async (req, res) => {
             return res.status(400).json({ message: 'Video title is required' });
         }
 
-        const { createVideo } = require('../utils/bunny');
+        const { createVideo, signUpload } = require('../utils/bunny');
         const { videoId, libraryId } = await createVideo(title);
 
         res.json({
             videoId,
             libraryId,
-            apiKey: process.env.BUNNY_API_KEY,
-            uploadUrl: `https://video.bunnycdn.com/library/${libraryId}/videos/${videoId}`,
+            // Valid for this one video only; the API key never leaves the server.
+            ...signUpload(libraryId, videoId),
             embedUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${videoId}`
         });
     } catch (error) {

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { getAllCourses, getCourseById, enrollCourse, createCourse } = require('../controllers/courseController');
+const { getAllCourses, getCourseById, createCourse } = require('../controllers/courseController');
 const { protect, admin } = require('../middleware/authMiddleware');
 
 router.get('/', getAllCourses);
@@ -33,8 +33,13 @@ const optionalProtect = async (req, res, next) => {
 
     if (token) {
         try {
-            const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret123');
-            req.user = await User.findById(decoded.id).select('-password');
+            const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            const user = await User.findById(decoded.id).select('-password');
+            // Same session rule as `protect`: a replaced or reset session is treated as logged out.
+            const sessionValid = user && (decoded.sessionId || null) === (user.activeSessionToken || null);
+            if (sessionValid) {
+                req.user = user;
+            }
         } catch (error) {
             console.error('Token failed in optionalProtect');
         }
@@ -43,7 +48,6 @@ const optionalProtect = async (req, res, next) => {
 };
 
 router.get('/:id', optionalProtect, getCourseById);
-router.post('/:id/enroll', protect, enrollCourse);
 router.post('/', protect, admin, createCourse);
 
 module.exports = router;

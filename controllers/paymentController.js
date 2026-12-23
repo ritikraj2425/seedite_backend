@@ -140,7 +140,7 @@ const createOrder = async (req, res) => {
 // @access  Private
 const verifyPayment = async (req, res) => {
     try {
-        const { razorpay_order_id, razorpay_payment_id, razorpay_signature, courseId } = req.body;
+        const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
         console.log(`[Payment] Verifying payment: order=${razorpay_order_id}, payment=${razorpay_payment_id}`);
 
@@ -156,7 +156,7 @@ const verifyPayment = async (req, res) => {
 
             // Update payment record with failure
             await Payment.findOneAndUpdate(
-                { razorpay_order_id },
+                { razorpay_order_id, user: req.user._id, status: 'created' },
                 {
                     status: 'failed',
                     errorLog: 'Invalid signature during client verification'
@@ -168,7 +168,7 @@ const verifyPayment = async (req, res) => {
 
         // Update payment record
         const paymentRecord = await Payment.findOneAndUpdate(
-            { razorpay_order_id },
+            { razorpay_order_id, user: req.user._id },
             {
                 razorpay_payment_id,
                 razorpay_signature,
@@ -177,6 +177,14 @@ const verifyPayment = async (req, res) => {
             },
             { new: true }
         );
+
+        if (!paymentRecord) {
+            return res.status(404).json({ message: 'No order found for this payment' });
+        }
+
+        // The signature covers only the order and payment ids, so the course must come from
+        // the order we created, never from the request.
+        const courseId = paymentRecord.course.toString();
 
         // Payment verified, enroll user
         const user = await User.findById(req.user._id);
@@ -198,36 +206,34 @@ const verifyPayment = async (req, res) => {
             await user.save();
 
             // Update enrollment status
-            if (paymentRecord) {
-                paymentRecord.enrollmentStatus = 'enrolled';
-                await paymentRecord.save();
+            paymentRecord.enrollmentStatus = 'enrolled';
+            await paymentRecord.save();
 
-                // Increment coupon usage count if a coupon was used
-                if (paymentRecord.coupon) {
-                    await Coupon.findByIdAndUpdate(paymentRecord.coupon, {
-                        $inc: { usedCount: 1 }
-                    });
-                    console.log(`[Payment] Coupon usage incremented for coupon: ${paymentRecord.coupon}`);
-                }
+            // Increment coupon usage count if a coupon was used
+            if (paymentRecord.coupon) {
+                await Coupon.findByIdAndUpdate(paymentRecord.coupon, {
+                    $inc: { usedCount: 1 }
+                });
+                console.log(`[Payment] Coupon usage incremented for coupon: ${paymentRecord.coupon}`);
+            }
 
-                // Send purchase confirmation email (non-blocking)
-                const course = await Course.findById(courseId);
-                if (course) {
-                    const { sendPurchaseConfirmationEmail } = require('../utils/emailService');
-                    sendPurchaseConfirmationEmail(
-                        user.email,
-                        user.name,
-                        { title: course.title, price: paymentRecord.originalAmount || course.price },
-                        {
-                            amount: paymentRecord.amount,
-                            paymentId: razorpay_payment_id,
-                            couponCode: paymentRecord.coupon ? '' : null, // Will be populated if needed
-                            discount: paymentRecord.discountApplied || 0
-                        }
-                    ).catch(err => {
-                        console.error('[Payment] Failed to send purchase confirmation email:', err);
-                    });
-                }
+            // Send purchase confirmation email (non-blocking)
+            const course = await Course.findById(courseId);
+            if (course) {
+                const { sendPurchaseConfirmationEmail } = require('../utils/emailService');
+                sendPurchaseConfirmationEmail(
+                    user.email,
+                    user.name,
+                    { title: course.title, price: paymentRecord.originalAmount || course.price },
+                    {
+                        amount: paymentRecord.amount,
+                        paymentId: razorpay_payment_id,
+                        couponCode: paymentRecord.coupon ? '' : null, // Will be populated if needed
+                        discount: paymentRecord.discountApplied || 0
+                    }
+                ).catch(err => {
+                    console.error('[Payment] Failed to send purchase confirmation email:', err);
+                });
             }
 
             console.log(`[Payment] User ${req.user._id} enrolled in course ${courseId} via client verification`);
@@ -307,16 +313,20 @@ const handleWebhook = async (req, res) => {
             return res.status(400).json({ message: 'Missing webhook signature' });
         }
 
-        if (webhookSecret) {
-            const expectedSignature = crypto
-                .createHmac('sha256', webhookSecret)
-                .update(req.rawBody || JSON.stringify(req.body))
-                .digest('hex');
+        // Without the secret a webhook can't be authenticated, so never act on it.
+        if (!webhookSecret) {
+            console.error('[Webhook] RAZORPAY_WEBHOOK_SECRET is not set');
+            return res.status(500).json({ message: 'Webhook is not configured' });
+        }
 
-            if (expectedSignature !== signature) {
-                console.error('[Webhook] Invalid signature');
-                return res.status(400).json({ message: 'Invalid webhook signature' });
-            }
+        const expectedSignature = crypto
+            .createHmac('sha256', webhookSecret)
+            .update(req.rawBody || JSON.stringify(req.body))
+            .digest('hex');
+
+        if (expectedSignature !== signature) {
+            console.error('[Webhook] Invalid signature');
+            return res.status(400).json({ message: 'Invalid webhook signature' });
         }
 
         const event = req.body.event;
