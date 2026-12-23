@@ -67,6 +67,16 @@ if (( free_mb < MIN_FREE_MB )); then
   fi
 fi
 
+# ---------- pull ----------
+# Before touching .env: a failed pull must leave the running version's settings (and the
+# .env.prev backup) exactly as they were.
+if [[ -n "${GHCR_TOKEN:-}" ]]; then
+  printf '%s' "$GHCR_TOKEN" \
+    | docker --config "$DOCKER_AUTH_DIR" login ghcr.io -u "${GHCR_USER:-github}" --password-stdin >/dev/null
+fi
+log "Pulling $IMAGE"
+docker --config "$DOCKER_AUTH_DIR" pull -q "$IMAGE" >/dev/null
+
 # ---------- env file ----------
 umask 077
 [[ -f "$BASE/.env" ]] && cp -p "$BASE/.env" "$BASE/.env.prev"
@@ -133,14 +143,6 @@ wait_healthy() { # $1 port. Healthy = API answers AND MongoDB is connected.
   done
   return 1
 }
-
-# ---------- pull ----------
-if [[ -n "${GHCR_TOKEN:-}" ]]; then
-  printf '%s' "$GHCR_TOKEN" \
-    | docker --config "$DOCKER_AUTH_DIR" login ghcr.io -u "${GHCR_USER:-github}" --password-stdin >/dev/null
-fi
-log "Pulling $IMAGE"
-docker --config "$DOCKER_AUTH_DIR" pull -q "$IMAGE" >/dev/null
 
 # ---------- swap ----------
 PREV_IMAGE=$(docker inspect --format='{{.Config.Image}}' "$NAME" 2>/dev/null || true)

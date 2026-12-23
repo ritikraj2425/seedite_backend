@@ -104,6 +104,9 @@ NGINX
   sed -i "s/@DOMAIN@/$DOMAIN/; s/@PORT@/$APP_PORT/" "/etc/nginx/sites-available/$DOMAIN"
   ln -sf "/etc/nginx/sites-available/$DOMAIN" "/etc/nginx/sites-enabled/$DOMAIN"
   rm -f /etc/nginx/sites-enabled/default
+  # nginx's default is 1 MB, too small for admin image/PDF uploads. Kept in its own file so
+  # certbot's edits to the site file never affect it. (Videos go straight to Bunny.)
+  echo 'client_max_body_size 25m;' > /etc/nginx/conf.d/upload-size.conf
   nginx -t
   systemctl enable --now nginx >/dev/null
   systemctl reload nginx
