@@ -1,8 +1,8 @@
-const { GoogleGenAI } = require('@google/genai');
+const { generateAIResponse } = require('../utils/aiService');
 
 // Comprehensive system prompt built from all Seedite blogs, courses, and homepage data
 const SYSTEM_PROMPT = `
-You are the official AI assistant for **Seedite** (https://seedite.in), a pre-college learning platform that helps students build strong tech foundations before and during college. Be warm, concise, and genuinely helpful. Use markdown formatting in your replies. Keep answers focused and under 200 words unless the user asks for detail.
+You are the official AI assistant for **Seedite** (https://seedite.in), a pre-college learning platform that helps students build strong tech foundations before and during college. Be warm, concise, and genuinely helpful. Use only simple markdown formatting (short headings, bullet points, and bold text) in your replies. Keep answers focused and under 200 words unless the user asks for detail.
 
 ---
 
@@ -93,75 +93,122 @@ Seedite's blog covers a wide range of topics including:
 - If asked something outside Seedite's scope, politely redirect.
 - Encourage users to explore courses on the platform.
 - Be encouraging but honest — don't oversell.
-- Use bullet points and bold text for readability.
+- Use bullet points ("-") and **bold** text for readability, plus short "###" headings when helpful.
+- **NEVER** use Markdown tables ("| ... |"), horizontal rules ("---"), blockquotes (">"), task checkboxes ("- [ ]"), HTML tags ("<br>", "<b>", etc.), or LaTeX math ("$$", "\\[...\\]").
+- When comparing courses or listing multiple features, always use bullet points ("- **Feature:** detail"), never a table.
+- Avoid fenced code blocks unless the user explicitly asks for code or pseudocode.
 - When discussing NSAT, provide accurate details from the syllabus and exam pattern above.
 - When discussing pre-college preparation, emphasize the value of building foundations early — coding, logic, problem-solving.
 `;
+
+const TABLE_SEPARATOR_REGEX = /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/;
+
+function parseTableRow(line) {
+    let trimmed = line.trim();
+    if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+    return trimmed.split('|').map((cell) => cell.trim());
+}
+
+function convertMarkdownTablesToBullets(text) {
+    const lines = text.split('\n');
+    const output = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const nextLine = lines[i + 1];
+
+        if (nextLine !== undefined && line.includes('|') && TABLE_SEPARATOR_REGEX.test(nextLine)) {
+            i += 2; // Skip header and separator lines
+            while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+                const cells = parseTableRow(lines[i]).filter(Boolean);
+                if (cells.length === 1) {
+                    output.push(`- ${cells[0]}`);
+                } else if (cells.length > 1) {
+                    const title = cells[0].replace(/\*\*/g, '').replace(/<br\s*\/?>/gi, ' ').trim();
+                    const details = cells
+                        .slice(1)
+                        .map((cell) => cell.replace(/<br\s*\/?>/gi, '; ').trim())
+                        .filter(Boolean)
+                        .join(' — ');
+                    output.push(details ? `- **${title}:** ${details}` : `- **${title}**`);
+                }
+                i++;
+            }
+            i--; // Step back so outer loop handles the non-table line
+            continue;
+        }
+
+        output.push(line);
+    }
+
+    return output.join('\n');
+}
+
+/**
+ * Normalize chatbot replies so unsupported markdown (tables, HTML line breaks,
+ * horizontal rules, blockquotes, checkboxes) never renders broken in the UI.
+ */
+function formatChatReply(text) {
+    if (typeof text !== 'string') return '';
+
+    const segments = text.split(/(```[\s\S]*?```)/g);
+    const formatted = segments.map((segment) => {
+        if (segment.startsWith('```') && segment.endsWith('```')) {
+            return segment;
+        }
+
+        let cleaned = segment.replace(/\r\n/g, '\n');
+        cleaned = convertMarkdownTablesToBullets(cleaned);
+        cleaned = cleaned.replace(/<br\s*\/?>/gi, '\n');
+        cleaned = cleaned.replace(/^\s*([-*_])\s*\1\s*\1(?:\s*\1)*\s*$/gm, '');
+        cleaned = cleaned.replace(/^(\s*[-*+])\s+\[[ xX]\]\s+/gm, '$1 ');
+        cleaned = cleaned.replace(/^>\s?/gm, '');
+        return cleaned;
+    });
+
+    return formatted.join('').replace(/\n{3,}/g, '\n\n').trim();
+}
 
 const handleChat = async (req, res) => {
     try {
         const { message, history } = req.body;
 
-        if (!message) {
+        if (!message || typeof message !== 'string' || !message.trim()) {
             return res.status(400).json({ error: 'Message is required' });
         }
 
-        if (!process.env.GEMINI_API_KEY) {
-            console.error('Missing GEMINI_API_KEY in environment variables');
-            return res.status(500).json({ error: 'Chat service is temporarily unavailable.' });
-        }
-
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-
-        let chatHistory = "";
-        if (history && Array.isArray(history) && history.length > 0) {
+        const messages = [];
+        if (Array.isArray(history) && history.length > 0) {
             const recentHistory = history.slice(-10);
-            chatHistory = "Recent conversation:\n";
-            recentHistory.forEach(msg => {
-                const role = msg.role === 'user' ? 'User' : 'Assistant';
-                chatHistory += role + ": " + msg.content + "\n";
-            });
-            chatHistory += "\n";
-        }
-
-        const fullPrompt = SYSTEM_PROMPT + "\n\n" + chatHistory + "User: " + message + "\nAssistant:";
-
-        // Retry logic: up to 3 attempts with timeout
-        const MAX_RETRIES = 3;
-        let lastError = null;
-
-        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-            try {
-                const timeoutPromise = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error('Gemini API request timed out')), 20000)
-                );
-
-                const apiCall = ai.models.generateContent({
-                    model: 'gemini-2.5-pro',
-                    contents: fullPrompt,
-                });
-
-                const result = await Promise.race([apiCall, timeoutPromise]);
-                const responseText = result.text;
-
-                return res.json({ reply: responseText });
-            } catch (retryError) {
-                lastError = retryError;
-                console.error(`Chatbot attempt ${attempt}/${MAX_RETRIES} failed:`, retryError.message);
-                if (attempt < MAX_RETRIES) {
-                    // Wait 1 second before retrying
-                    await new Promise(resolve => setTimeout(resolve, 1000));
+            for (const msg of recentHistory) {
+                if (msg && typeof msg.content === 'string' && msg.content.trim()) {
+                    messages.push({
+                        role: msg.role === 'user' ? 'user' : 'assistant',
+                        content: msg.content,
+                    });
                 }
             }
         }
+        messages.push({ role: 'user', content: message });
 
-        // All retries exhausted
-        throw lastError;
+        const rawReply = await generateAIResponse({
+            systemPrompt: SYSTEM_PROMPT,
+            messages,
+            timeoutMs: 20000,
+            retries: 2,
+            retryDelayMs: 1000,
+        });
 
+        return res.json({ reply: formatChatReply(rawReply) });
     } catch (error) {
+        if (error.isConfigError) {
+            console.error('AI configuration error in chatbot controller:', error.message);
+            return res.status(500).json({ error: 'Chat service is temporarily unavailable.' });
+        }
         console.error('Error in chatbot controller:', error);
         res.status(500).json({ error: 'Failed to generate response. Please try again.', details: error.message });
     }
 };
 
-module.exports = { handleChat };
+module.exports = { handleChat, formatChatReply };

@@ -4,7 +4,7 @@ const MockTest = require('../models/MockTest');
 const User = require('../models/User');
 const Feedback = require('../models/Feedback');
 const FreeAccess = require('../models/FreeAccess');
-const { GoogleGenAI } = require('@google/genai');
+const { generateAIResponse, parseAIJson } = require('../utils/aiService');
 
 
 // @desc    Get admin dashboard stats
@@ -689,12 +689,6 @@ const generateAIQuery = async (req, res) => {
             return res.status(400).json({ message: 'Prompt is required' });
         }
 
-        if (!process.env.GEMINI_API_KEY) {
-            return res.status(500).json({ message: 'Gemini API key is missing' });
-        }
-
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-
         const systemPrompt = `
 You are an expert MongoDB Query generator for a learning management system backend.
 The database has the following Mongoose models:
@@ -718,20 +712,15 @@ The JSON must have the following structure exactly:
 Ensure the output is strictly valid JSON without markdown wrapping like \`\`\`json. Only output the JSON object.
 `;
 
-        const fullPrompt = systemPrompt + "\nUser Request: " + prompt;
-
-        const result = await ai.models.generateContent({ model: "gemini-2.5-pro", contents: fullPrompt });
-        let responseText = result.text.trim();
-        
-        // Remove markdown formatting if Gemini added it
-        if (responseText.startsWith('```json')) {
-            responseText = responseText.replace(/^```json\s*/, '').replace(/```$/, '').trim();
-        } else if (responseText.startsWith('```')) {
-            responseText = responseText.replace(/^```\s*/, '').replace(/```$/, '').trim();
-        }
+        const responseText = await generateAIResponse({
+            systemPrompt,
+            messages: [{ role: 'user', content: `User Request: ${prompt}` }],
+            jsonMode: true,
+            temperature: 0.1,
+        });
 
         // Parse to validate JSON
-        const queryJson = JSON.parse(responseText);
+        const queryJson = parseAIJson(responseText);
 
         // Basic safety check on operation
         const allowedOperations = ['find', 'findOne', 'countDocuments', 'aggregate'];
@@ -741,6 +730,9 @@ Ensure the output is strictly valid JSON without markdown wrapping like \`\`\`js
 
         res.json(queryJson);
     } catch (error) {
+        if (error.isConfigError) {
+            return res.status(500).json({ message: error.message });
+        }
         console.error('AI Query Generation Error:', error);
         res.status(500).json({ message: 'Failed to generate query', error: error.message });
     }
@@ -757,13 +749,7 @@ const executeAIQuery = async (req, res) => {
             return res.status(400).json({ message: 'Invalid query object' });
         }
 
-        if (!process.env.GEMINI_API_KEY) {
-            return res.status(500).json({ message: 'Gemini API key is missing' });
-        }
-
-        // 1. Verify Query Safety using Gemini
-        const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-
+        // 1. Verify Query Safety using the active AI provider
         const verificationPrompt = `
 You are a security auditor for a MongoDB database.
 Review the following JSON query object and verify that it is STRICTLY a read-only operation.
@@ -776,11 +762,13 @@ If the query is 100% safe and read-only, reply with exactly the word "SAFE".
 If the query contains any potentially destructive or modifying intent, reply with exactly the word "UNSAFE".
 Do not output anything else.
 `;
-        
-        const verificationResult = await ai.models.generateContent({ model: "gemini-2.5-pro", contents: verificationPrompt });
-        const verificationResponse = verificationResult.text.trim().toUpperCase();
 
-        if (verificationResponse !== 'SAFE') {
+        const verificationResponse = await generateAIResponse({
+            messages: [{ role: 'user', content: verificationPrompt }],
+            temperature: 0,
+        });
+
+        if (!/^SAFE\.?$/i.test(verificationResponse.trim())) {
             return res.status(403).json({ message: 'Query blocked by AI security checks. Unsafe operation detected.' });
         }
 
@@ -825,6 +813,9 @@ Do not output anything else.
 
         res.json(resultData);
     } catch (error) {
+        if (error.isConfigError) {
+            return res.status(500).json({ message: error.message });
+        }
         console.error('Execute AI Query Error:', error);
         res.status(500).json({ message: 'Failed to execute query', error: error.message });
     }
